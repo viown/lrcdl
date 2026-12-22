@@ -51,6 +51,16 @@ To improve performance and avoid unnecessary strain on lrclib's servers, you're 
 lrcdl /PATH/TO/MUSIC/ -r --cache /PATH/TO/CACHE/cache.txt
 ```
 
+### Logging
+
+Use `--log-file` to keep a timestamped record of each run, which is useful for scheduled tasks:
+
+```
+lrcdl /PATH/TO/MUSIC/ -r --cache /PATH/TO/CACHE/cache.txt --log-file /PATH/TO/LOGS/lrcdl.log
+```
+
+New runs are appended to the file. Once it reaches 5 MB it's renamed to `lrcdl.log.1` and a new one is started, keeping up to 3 old files. The folder must already exist.
+
 ### Python API
 
 To use within Python:

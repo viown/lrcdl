@@ -6,7 +6,8 @@ from lrcdl.exceptions import (
     LyricsAlreadyExists,
     UnsupportedExtension,
     LyricsNotAvailable,
-    NotEnoughMetadata
+    NotEnoughMetadata,
+    InvalidAudioFile
 )
 
 SUPPORTED_EXTENSIONS = [".mp3", ".flac", ".m4a"]
@@ -25,11 +26,15 @@ class Track:
         
         self.file = mutagen.File(self.path)
 
+        # mutagen returns None when it doesn't recognize the file's format
+        if self.file is None:
+            raise InvalidAudioFile()
+
     def download_lyrics(self, options):
         metadata = get_metadata(self.file)
-        title = options.title or metadata["title"]
-        album = options.album or metadata["album"]
-        artist = options.artist or metadata["artist"]
+        title = options.title or metadata.get("title")
+        album = options.album or metadata.get("album")
+        artist = options.artist or metadata.get("artist")
         download_path = options.download_path or self.split_path[0] + ".lrc"
 
         if os.path.exists(download_path):
@@ -57,5 +62,11 @@ class Track:
         else:
             raise LyricsNotAvailable()
         
-        with open(download_path, "w") as f:
-            f.write(lyrics_text)
+        try:
+            with open(download_path, "w", encoding="utf-8") as f:
+                f.write(lyrics_text)
+        except BaseException:
+            # Don't leave a partial file behind, as later runs would treat it as done
+            if os.path.exists(download_path):
+                os.remove(download_path)
+            raise
