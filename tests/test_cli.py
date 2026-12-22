@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 from lrcdl import provider
 from lrcdl.cli import lrcdl, read_cache, write_cache
-from lrcdl.exceptions import RequestFailed, TrackNotFound
+from lrcdl.exceptions import RateLimited, RequestFailed, TrackNotFound
 
 LYRICS = "[00:01.00] こんにちは世界"
 
@@ -108,7 +108,108 @@ class TestUnrecognizedFile(CliTestCase):
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "b", "good.lrc")))
 
 
-class TestProviderErrors(unittest.TestCase):
+class FakeClock:
+    """Stands in for the time module, so that waiting is instant"""
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class ProviderTestCase(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        for p in (
+            mock.patch("lrcdl.provider.time", self.clock),
+            mock.patch("lrcdl.provider.next_request_at", 0),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+
+def fake_response(status, **headers):
+    response = mock.Mock(ok=status < 400, status_code=status, headers=headers, text="")
+    response.json.return_value = {"syncedLyrics": LYRICS}
+    return response
+
+
+class TestRateLimiting(ProviderTestCase):
+    def fetch(self, responses):
+        with mock.patch("lrcdl.provider.requests.get", side_effect=responses) as get:
+            self.get = get
+            return provider.get_lyrics("t", "ar", "al", 180)
+
+    def test_app_id_is_sent(self):
+        self.fetch([fake_response(200)])
+        self.assertTrue(self.get.call_args.kwargs["headers"]["Lrclib-App-Id"])
+
+    def test_requests_are_spaced_out(self):
+        self.fetch([fake_response(200)])
+        self.assertEqual(self.clock.sleeps, [])
+        self.fetch([fake_response(200)])
+        self.assertAlmostEqual(self.clock.sleeps[0], provider.REQUEST_INTERVAL)
+
+    def test_waits_for_retry_after_then_succeeds(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                self.clock.sleeps.clear()
+                self.clock.now += 10
+                lyrics = self.fetch([fake_response(status, **{"Retry-After": "7"}), fake_response(200)])
+                self.assertEqual(lyrics["syncedLyrics"], LYRICS)
+                self.assertEqual(len(self.clock.sleeps), 1)
+                self.assertGreaterEqual(self.clock.sleeps[0], 6.999)
+                self.assertLessEqual(self.clock.sleeps[0], 9.101)
+
+    def test_backs_off_without_a_usable_retry_after(self):
+        self.fetch([fake_response(429), fake_response(429, **{"Retry-After": "soon"}), fake_response(200)])
+        self.assertGreaterEqual(self.clock.sleeps[0], 0.999)
+        self.assertGreaterEqual(self.clock.sleeps[1], 1.999)
+
+    def test_gives_up_after_max_retries(self):
+        limited = [fake_response(429, **{"Retry-After": "1"})] * 20
+        with self.assertRaises(RateLimited):
+            self.fetch(limited)
+        self.assertEqual(self.get.call_count, provider.MAX_RETRIES + 1)
+
+    def test_long_wait_is_not_slept_through_or_ignored(self):
+        with self.assertRaises(RateLimited):
+            self.fetch([fake_response(429, **{"Retry-After": "3600"})])
+        self.assertEqual(self.clock.sleeps, [])
+
+        # Later calls must not send anything until the wait is over
+        with self.assertRaises(RateLimited):
+            self.fetch([fake_response(200)])
+        self.get.assert_not_called()
+
+    def test_persistent_overload_is_an_ordinary_failure(self):
+        with self.assertRaises(RequestFailed) as caught:
+            self.fetch([fake_response(503)] * 20)
+        self.assertNotIsInstance(caught.exception, RateLimited)
+
+
+class TestRateLimitedRun(CliTestCase):
+    def test_run_stops_and_keeps_cache(self):
+        for name in ("a.mp3", "b.mp3", "c.mp3"):
+            self.make_track(name)
+        cache = os.path.join(self.tmp, "cache.txt")
+        get_lyrics = mock.Mock(side_effect=[TrackNotFound(), RateLimited("Slow down")])
+
+        result = self.invoke([self.tmp, "-r", "-c", cache], get_lyrics=get_lyrics)
+
+        self.assertIsNone(result.exception)
+        self.assertEqual(get_lyrics.call_count, 2)
+        self.assertIn("Slow down. Stopped at", result.output)
+        self.assertIn("0 downloaded, 1 not found, 0 missing metadata, 1 failed", result.output)
+        self.assertEqual(len(read_cache(cache)), 1)
+
+
+class TestProviderErrors(ProviderTestCase):
     def test_version_lookup_falls_back_when_not_installed(self):
         self.assertTrue(provider.VERSION)
         self.assertIn(provider.VERSION, provider.DEFAULT_HEADERS["User-Agent"])

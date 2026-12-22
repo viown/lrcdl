@@ -17,6 +17,7 @@ from lrcdl.exceptions import (
     TrackNotFound,
     NotEnoughMetadata,
     RequestFailed,
+    RateLimited,
     InvalidAudioFile
 )
 
@@ -179,6 +180,10 @@ def run(path, title, album, artist, cache, recursive, include_plain, download_pa
                 skip.add(os.path.abspath(track_path))
                 results["not found"] += 1
                 report(f"Could not find suitable lyrics for {click.style(track_path, bold=True)}")
+            except RateLimited as e:
+                results["failed"] += 1
+                error(f"{e}. Stopped at {track_path}, try again later")
+                break
             except RequestFailed as e:
                 results["failed"] += 1
                 # Error responses can be whole HTML pages, so keep them to one short line

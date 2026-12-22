@@ -51,6 +51,8 @@ To improve performance and avoid unnecessary strain on lrclib's servers, you're 
 lrcdl /PATH/TO/MUSIC/ -r --cache /PATH/TO/CACHE/cache.txt
 ```
 
+lrcdl paces its requests and waits when lrclib asks it to slow down. If it's still being rate limited after several attempts, the run stops early, and the next run will check the remaining tracks.
+
 ### Logging
 
 Use `--log-file` to keep a timestamped record of each run, which is useful for scheduled tasks:

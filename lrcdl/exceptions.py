@@ -16,5 +16,8 @@ class NotEnoughMetadata(Exception):
 class RequestFailed(Exception):
     pass
 
+class RateLimited(RequestFailed):
+    pass
+
 class InvalidAudioFile(Exception):
     pass
